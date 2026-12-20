@@ -796,7 +796,7 @@ async function sendTelegram(config, payload, runFetch = fetch) {
   const response = await runFetch(`https://api.telegram.org/bot${credentials.botToken}/sendMessage`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ chat_id: credentials.chatId, text: telegramMessage(payload) }),
+    body: JSON.stringify({ chat_id: credentials.chatId, ...telegramStyle(telegramMessage(payload)) }),
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error('Telegram rejected the alert');
@@ -1000,4 +1000,22 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.stderr.write(`OCR monitor notifier failed closed: ${error.name || 'Error'}\n`);
     process.exitCode = 75;
   });
+}
+
+// Entity offsets use UTF-16, matching JavaScript string indices. Never parse user HTML.
+function telegramStyle(text) {
+  const entities = [];
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const label = /^(?:資源|狀態|目標|時間|來源|動作|處置|指紋|功能|項目|類型|標題|站點|錯誤|詳情|影響|診斷|總體|原因|存檔|原文|今日新轉換|測試|反饋 ID|投遞回執|target|run|time|progress|issues|fingerprint|Domain|Record Type|Status|Result|Message|Time \(UTC\)|Client IP|Ray ID)(?=[：:=])/.exec(line);
+    const length = offset === 0 ? line.trimEnd().length : label?.[0].length;
+    if (length) entities.push({ type: 'bold', offset, length });
+    if (label && ['指紋', 'fingerprint'].includes(label[0])) {
+      const start = label[0].length + 1;
+      if (line.slice(start).trim()) entities.push({ type: 'code', offset: offset + start, length: line.trimEnd().length - start });
+    }
+    if (entities.length >= 48) break;
+    offset += line.length + 1;
+  }
+  return { text, entities };
 }
