@@ -771,7 +771,8 @@ async function documentDetail(id: string, url: URL, env: Env): Promise<Response>
 }
 
 async function search(url: URL, env: Env): Promise<Response> {
-  const query = textParam(url.searchParams.get('q'), 240);
+  const query = (url.searchParams.get('q') || '').trim();
+  if (query.length > 4000) throw new HttpError(413, '搜索内容超过 4000 字符，请分段检索');
   if (query.length < 2) throw new HttpError(400, '请输入至少两个字符');
   const subject = normalizePublicSubjectQuery(textParam(url.searchParams.get('subject'), 40));
   await requireExactQueryIdentity(env, subject);

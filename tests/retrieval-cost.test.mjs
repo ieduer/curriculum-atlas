@@ -70,3 +70,19 @@ test('successful MATCH never executes fallback and retains its original rank and
     assert.equal(calls, 1); assert.equal(result.length, 1); assert.equal(result[0].document_id, 'new');
   } finally { db.close(); }
 });
+
+test('a 4000-unit question retrieves evidence from the middle and end after 32 distinct terms', async () => {
+  const db = fixture();
+  const filler = Array.from({length:3996}, (_,i)=>String.fromCharCode(0x5200+i)).join('');
+  try {
+    const env = { DB: { prepare(sql) {
+      assert.match(sql, /paragraph_fts MATCH \?/);
+      return { bind(...params) { return { async all() { return { results: db.prepare(sql).all(...params) }; } }; } };
+    } } };
+    for (const at of [0, 2000, 3996]) {
+      const query = filler.slice(0,at)+'核心素养'+filler.slice(at);
+      const found = await retrieve(env,{query,subject:'语文',limit:1});
+      assert.equal(found[0]?.document_id,'new');
+    }
+  } finally { db.close(); }
+});

@@ -13,7 +13,6 @@ export function ftsQuery(query: string): string {
     }
   }
   return [...new Set(terms)]
-    .slice(0, 32)
     .map((term) => `"${term}"`)
     .join(' OR ');
 }

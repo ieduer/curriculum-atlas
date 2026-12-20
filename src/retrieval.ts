@@ -11,7 +11,7 @@ interface SearchFilters {
 }
 
 export async function retrieve(env: Env, filters: SearchFilters): Promise<Passage[]> {
-  const query = textParam(filters.query, 240);
+  const query = textParam(filters.query, 4000);
   if (query.length < 2) return [];
   const limit = Math.min(12, Math.max(1, filters.limit || 8));
   const subject = normalizePublicSubjectQuery(textParam(filters.subject || '', 40));
