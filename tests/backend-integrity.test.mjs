@@ -878,3 +878,18 @@ test('source-only display never includes rejected claims or invented sources', a
   for (const c of result.citations) assert.ok(result.answer.includes('[P:' + c.paragraphId + '] ' + c.excerpt));
   assert.equal(state.logBindings.at(-1).at(-1), 'citation_validation_failed');
 });
+
+test('Gemini final claims exclude thought parts and require a citation per claim', async () => {
+  const { answerWithEvidence } = await loadAiModule();
+  const { env } = makeAiEnv('');
+  env.APIS.fetch = async request => {
+    const { generationConfig } = await request.json();
+    const claims = generationConfig.responseJsonSchema.properties.claims;
+    assert.equal(claims.minItems, 0);
+    assert.equal(claims.items.properties.ids.minItems, 1);
+    const text = JSON.stringify({ claims: [{ text: '语文课程目标。', ids: [12] }] });
+    return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: 'ignored' }, { text }] } }] });
+  };
+  const result = await answerWithEvidence(env, { user: null }, '比较语文课程标准变化', '', [], true);
+  assert.equal(result.answer, '语文课程目标。[P:12]');
+});
