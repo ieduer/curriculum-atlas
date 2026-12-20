@@ -680,6 +680,26 @@ function verifyCrossAssetIntegrity(dataByRole, graphByRole) {
   }
 }
 
+export function releaseIdFor({
+  policyAsset, git, sourceTree, dataInventory, corpusRelease, downloadsAssetAudit,
+  cleanDataAssets, cleanGraphAssets, staticAssets, environmentState, assetAuditSummary,
+}) {
+  const releaseIdentity = {
+    policy_sha256: policyAsset.sha256,
+    git: { head: git.head },
+    source_tree_sha256: sourceTree.sha256,
+    data_inventory: dataInventory,
+    corpus_release: corpusRelease,
+    downloads_asset_audit: downloadsReceiptIdentity(downloadsAssetAudit),
+    data_assets: cleanDataAssets.map(({ role, source, key, sha256: hash, bytes }) => ({ role, source, key, sha256: hash, bytes })),
+    graph_assets: cleanGraphAssets.map(({ role, source, deploy_path, sha256: hash, bytes, build_revision }) => ({ role, source, deploy_path, sha256: hash, bytes, build_revision })),
+    static_assets: staticAssets.map(({ path, deploy_path, sha256: hash, bytes }) => ({ path, deploy_path, sha256: hash, bytes })),
+    environment_snapshot: environmentSnapshotIdentity(environmentState),
+    project_asset_audit: assetAuditSummary,
+  };
+  return `release-${sha256(Buffer.from(stableStringify(releaseIdentity))).slice(0, 32)}`;
+}
+
 export async function buildReleaseManifest({
   root = DEFAULT_ROOT,
   policyPath = DEFAULT_POLICY,
@@ -855,20 +875,10 @@ export async function buildReleaseManifest({
     by_extension: countBy(staticAssets, (item) => extname(item.path).toLowerCase() || '<none>'),
     files: staticAssets,
   };
-  const releaseIdentity = {
-    policy_sha256: policyAsset.sha256,
-    git: { head: git.head },
-    source_tree_sha256: sourceTree.sha256,
-    data_inventory: dataInventory,
-    corpus_release: corpusRelease,
-    downloads_asset_audit: downloadsReceiptIdentity(downloadsAssetAudit),
-    data_assets: cleanDataAssets.map(({ role, source, key, sha256: hash, bytes }) => ({ role, source, key, sha256: hash, bytes })),
-    graph_assets: cleanGraphAssets.map(({ role, source, deploy_path, sha256: hash, bytes, build_revision }) => ({ role, source, deploy_path, sha256: hash, bytes, build_revision })),
-    static_assets: staticAssets.map(({ path, deploy_path, sha256: hash, bytes }) => ({ path, deploy_path, sha256: hash, bytes })),
-    environment_snapshot: environmentSnapshotIdentity(environmentState),
-    project_asset_audit: assetAuditSummary,
-  };
-  const releaseId = `release-${sha256(Buffer.from(stableStringify(releaseIdentity))).slice(0, 32)}`;
+  const releaseId = releaseIdFor({
+    policyAsset, git, sourceTree, dataInventory, corpusRelease, downloadsAssetAudit,
+    cleanDataAssets, cleanGraphAssets, staticAssets, environmentState, assetAuditSummary,
+  });
   const releasePrefix = normalizeRelativePath(policy.r2.release_prefix, 'r2 release prefix');
   const releasedDataAssets = cleanDataAssets.map((asset) => ({
     ...asset,
