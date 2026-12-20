@@ -370,9 +370,9 @@ async function renderSearch(root) {
 
 // ---------- AI research ----------
 
-async function researchSubject(query, subject) {
+async function researchSubject(query, subject, history) {
   if (!subject) {
-    const data = await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: '' }) });
+    const data = await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: '', history }) });
     return { ...data, canonicalSubjects: [], omittedSubjects: [] };
   }
   const checks = await Promise.all(subject.api.map(async (name) => ({ name, data: await api(`/api/search?q=${encodeURIComponent(query)}&subject=${encodeURIComponent(name)}`) })));
@@ -381,7 +381,7 @@ async function researchSubject(query, subject) {
   if (!evidenced.length) throw new Error('该学科没有找到可引用的正文，请换个关键词。');
   const answers = await Promise.all(evidenced.map(async ({ name }) => ({
     name,
-    data: await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: name }) }),
+    data: await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: name, history }) }),
   })));
   const canonicalSubjects = answers.map(({ name }) => name);
   const multiple = answers.length > 1;
@@ -415,21 +415,33 @@ async function renderAi(root) {
     <textarea id="ai-query" name="query" rows="6" minlength="8" required placeholder="例如：义务教育语文从 2011 版到 2022 版，课程内容的组织方式有哪些可核验的变化？"></textarea>
     <label for="ai-subject">学科</label>
     <select id="ai-subject" name="subject"><option value="">跨学科</option>${options}</select>
-    <button class="button" type="submit">检索并回答</button>
+    <button class="button" type="submit">检索并回答</button><button type="reset" class="button">新对话</button>
   </form>
   <section class="panel"><h2>回答与引文</h2><div class="answer" id="ai-answer">尚未提问。</div><ol class="hits" id="ai-citations"></ol></section>
 </div>`;
+  const history = [];
+  const reset = () => {
+    history.length = 0;
+    $('#ai-answer', root).textContent = '尚未提问。';
+    $('#ai-citations', root).replaceChildren();
+  };
+  $('#ai-form', root).addEventListener('reset', reset);
+  $('#ai-subject', root).addEventListener('change', reset);
   $('#ai-form', root).addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const button = $('button', form);
     const answer = $('#ai-answer', root);
     button.disabled = true;
+    const values = Object.fromEntries(new FormData(form));
+    for (const el of form.elements) el.disabled = true;
+    $('#ai-citations', root).replaceChildren();
     answer.textContent = '正在检索已核正文并校验引文编号…';
     try {
-      const values = Object.fromEntries(new FormData(form));
       const subject = subjectBySlugOrName(catalog, values.subject);
-      const data = await researchSubject(values.query, subject);
+      if (values.query.trim().length > 4000) throw new Error('问题超过 4000 字符，请分段提问');
+      const data = await researchSubject(values.query, subject, history);
+      history.push({ question: values.query.trim(), answer: data.answer });
       answer.textContent = data.answer;
       $('#ai-citations', root).innerHTML = data.citations.map((citation) => `<li><a href="/document/${h(citation.documentId)}#p-${h(citation.paragraphId)}">[P:${h(citation.paragraphId)}] ${h(citation.title)}</a><small>${h(citation.entityLabel || citation.subject || '')} · ${h(citation.locator || '')}</small><p>${h(citation.excerpt || '')}</p></li>`).join('');
       window.BdfzIdentity?.recordEvent?.({
@@ -440,7 +452,7 @@ async function renderAi(root) {
     } catch (error) {
       answer.textContent = error.message;
     } finally {
-      button.disabled = false;
+      for (const el of form.elements) el.disabled = false;
     }
   });
 }

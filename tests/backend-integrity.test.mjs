@@ -837,3 +837,27 @@ test('historical reader requires login and serves only the hash-bound item packa
   assert.equal(pdf.headers.get('content-range'), `bytes 0-7/${pdfBytes.byteLength}`);
   assert.equal(Buffer.from(await pdf.arrayBuffer()).toString(), pdfBytes.subarray(0, 8).toString());
 });
+
+test('structured claims retain their own paragraph IDs and reject unsupported claims', async () => {
+  const { renderClaims, validateAiAnswerCitations } = await loadAiModule();
+  const encode = claims => renderClaims(JSON.stringify({ claims }));
+  const first = { text: '内容以任务群组织。', ids: [12] };
+  assert.equal(encode([first]), first.text + '[P:12]');
+  assert.equal(encode([{ ...first, text: '没有引文。另一个事实。' }]), '');
+  assert.equal(validateAiAnswerCitations(encode([{ ...first, ids: [999] }]), [12]).valid, false);
+  assert.equal(validateAiAnswerCitations(encode([first, { text: '另一事实。', ids: [] }]), [12]).valid, false);
+});
+
+test('whole prior turns are sent as dialogue and never counted as current evidence', async () => {
+  const { answerWithEvidence, checkHistory } = await loadAiModule();
+  const { env } = makeAiEnv('');
+  const history = [{ question: '问'.repeat(2000) + '首尾', answer: '答'.repeat(5200) + '[P:999]' }];
+  assert.throws(() => checkHistory([...history,...history,...history]), e => e.status === 413);
+  env.APIS.fetch = async req => {
+    const { contents } = await req.json();
+    assert.deepEqual(contents.map(c => c.role), ['user','model','user']);
+    assert.deepEqual(contents.slice(0,2).map(c=>c.parts[0].text), Object.values(history[0]));
+    return Response.json({ answer: '{"claims":[{"text":"课程目标发生变化。","ids":[999]}]}' });
+  };
+  await assert.rejects(answerWithEvidence(env, { user:null }, '比较语文课程标准变化', '', checkHistory(history)), e => e.status === 502);
+});

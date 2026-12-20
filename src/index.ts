@@ -1,4 +1,4 @@
-import { answerWithEvidence } from './ai';
+import { answerWithEvidence, checkHistory } from './ai';
 import { resolveApiRoute } from './api-route';
 import { getSession, requireAdmin, requireAuthenticated } from './auth';
 import { clampInt, HttpError, json, readJson, requireSameOrigin, secureHeaders, textParam } from './http';
@@ -74,6 +74,7 @@ interface CommentInput {
 }
 
 interface AiInput {
+  history?: unknown;
   query?: string;
   subject?: string;
 }
@@ -937,12 +938,14 @@ async function aiChat(request: Request, env: Env, session: Session): Promise<Res
   requireSameOrigin(request, env);
   const user = requireAuthenticated(session);
   await enforceRateLimit(env, 'ai-chat', user.slug, 12, 600);
-  const input = await readJson<AiInput>(request, 12_000);
-  const query = textParam(input.query || '', 1_200);
+  const input = await readJson<AiInput>(request, 100_000);
+  const history = checkHistory(input.history);
+  const query = String(input.query || '').trim();
+  if (query.length > 4000) throw new HttpError(413, '问题超过 4000 字符，请分段提问');
   const subject = normalizePublicSubjectQuery(textParam(input.subject || '', 40));
   if (query.length < 8) throw new HttpError(400, '问题至少需要 8 个字符');
   await requireExactQueryIdentity(env, subject);
-  return json(await answerWithEvidence(env, session, query, subject));
+  return json(await answerWithEvidence(env, session, query, subject, history));
 }
 
 function sourceManifestFailure(): never {
