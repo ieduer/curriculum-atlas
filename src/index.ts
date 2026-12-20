@@ -945,7 +945,7 @@ async function aiChat(request: Request, env: Env, session: Session): Promise<Res
   const subject = normalizePublicSubjectQuery(textParam(input.subject || '', 40));
   if (query.length < 8) throw new HttpError(400, '问题至少需要 8 个字符');
   await requireExactQueryIdentity(env, subject);
-  return json(await answerWithEvidence(env, session, query, subject, history));
+  return json(await answerWithEvidence(env, session, query, subject, history, true));
 }
 
 function sourceManifestFailure(): never {

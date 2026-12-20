@@ -389,6 +389,7 @@ async function researchSubject(query, subject, history) {
   const boundary = omittedSubjects.length ? `\n\n证据边界：已分别检索 ${canonicalSubjects.join('、')}；${omittedSubjects.join('、')} 没有可引正文，未生成结论。` : '';
   const seen = new Set();
   return {
+    mode: answers.some(({ data }) => data.mode === 'sources_only') ? 'sources_only' : 'answer',
     answer: `${answer}${boundary}`,
     citations: answers.flatMap(({ data }) => data.citations || []).filter((citation) => !seen.has(citation.paragraphId) && seen.add(citation.paragraphId)),
     retrievalCount: answers.reduce((total, { data }) => total + Number(data.retrievalCount || 0), 0),
@@ -444,6 +445,7 @@ async function renderAi(root) {
       history.push({ question: values.query.trim(), answer: data.answer });
       answer.textContent = data.answer;
       $('#ai-citations', root).innerHTML = data.citations.map((citation) => `<li><a href="/document/${h(citation.documentId)}#p-${h(citation.paragraphId)}">[P:${h(citation.paragraphId)}] ${h(citation.title)}</a><small>${h(citation.entityLabel || citation.subject || '')} · ${h(citation.locator || '')}</small><p>${h(citation.excerpt || '')}</p></li>`).join('');
+      if (data.mode === 'sources_only') return;
       window.BdfzIdentity?.recordEvent?.({
         siteKey: 'curriculum', recordKey: `ai-research:${Date.now()}`, title: '课程标准证据研究', summary: '完成一次带引文的课程标准研究',
         itemGroup: 'teacher-research', itemType: 'rag-query', contentFormat: 'curriculum-atlas-rag-v1', sourceUrl: location.href,

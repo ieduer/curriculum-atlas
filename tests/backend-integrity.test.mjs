@@ -861,3 +861,20 @@ test('whole prior turns are sent as dialogue and never counted as current eviden
   };
   await assert.rejects(answerWithEvidence(env, { user:null }, '比较语文课程标准变化', '', checkHistory(history)), e => e.status === 502);
 });
+
+test('source-only display never includes rejected claims or invented sources', async () => {
+  const { answerWithEvidence } = await loadAiModule();
+  const { env, state } = makeAiEnv('');
+  env.APIS.fetch = async request => {
+    const { generationConfig } = await request.json();
+    const ids = generationConfig.responseJsonSchema.properties.claims.items.properties.ids.items.enum;
+    assert.ok(ids.includes(12) && !ids.includes(999));
+    return Response.json({ answer: '{"claims":[{"text":"错误事实。","ids":[999]}]}' });
+  };
+  const result = await answerWithEvidence(env, { user: null }, '比较语文课程标准变化', '', [], true);
+  assert.equal(result.mode, 'sources_only');
+  assert.match(result.answer, /仅展示检索原文/);
+  assert.doesNotMatch(result.answer, /错误事实|999/);
+  for (const c of result.citations) assert.ok(result.answer.includes('[P:' + c.paragraphId + '] ' + c.excerpt));
+  assert.equal(state.logBindings.at(-1).at(-1), 'citation_validation_failed');
+});
