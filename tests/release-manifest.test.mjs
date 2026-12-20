@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,6 +11,7 @@ import {
   assertBufferParity,
   assertGitCommitExists,
   buildReleaseManifest,
+  releaseIdFor,
   compareManagedKeySets,
 } from '../scripts/build-release-manifest.mjs';
 import {
@@ -20,7 +22,19 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-test('release manifest binds the complete data, graph, static, Git, and environment state', async () => {
+const registry = JSON.parse(await readFile(join(root, 'data/artifact-registry.json'), 'utf8'));
+const retired = registry.source_roots.every((dir) => !existsSync(join(root, dir)));
+
+test('release manifest requires all source roots and binds data, graph, static, Git, and environment state', async () => {
+  if (retired) {
+    // Clean clones have no private PDF inventory. Publishing must remain blocked.
+    await assert.rejects(buildReleaseManifest({ root }), (error) => {
+      assert.match(error.message, /^project asset audit failed closed:/);
+      assert.equal(error.message.match(/source_inventory:source_root_missing/g)?.length, registry.source_roots.length);
+      return true;
+    });
+    return;
+  }
   const environmentEvidence = JSON.parse(await readFile(new URL('../data/release-environment-evidence.json', import.meta.url), 'utf8'));
   const manifest = await buildReleaseManifest({
     root,
@@ -149,6 +163,21 @@ test('environment asset commits must be exact existing Git commit objects', () =
 });
 
 test('release identity is deterministic while generated_at remains an audit timestamp', async () => {
+  const identity = {
+    policyAsset: { sha256: 'policy' }, git: { head: 'rev' }, sourceTree: { sha256: 'tree' },
+    dataInventory: [], corpusRelease: {}, downloadsAssetAudit: { age_hours: 1, fresh: true },
+    cleanDataAssets: [], cleanGraphAssets: [], staticAssets: [{ path: 'index.html', sha256: 'html' }],
+    environmentState: { environments: { production: { evidence_age_hours: 2 } } },
+    assetAuditSummary: { sha256: 'audit' },
+  };
+  const id = releaseIdFor(identity);
+  assert.match(id, /^release-[0-9a-f]{32}$/);
+  identity.downloadsAssetAudit.age_hours++;
+  identity.environmentState.environments.production.evidence_age_hours++;
+  assert.equal(releaseIdFor(identity), id);
+  assert.notEqual(releaseIdFor({ ...identity, assetAuditSummary: { sha256: 'changed' } }), id);
+  assert.notEqual(releaseIdFor({ ...identity, staticAssets: [] }), id);
+  if (retired) return;
   const first = await buildReleaseManifest({ root, generatedAt: '2026-07-17T00:00:00.000Z' });
   const second = await buildReleaseManifest({ root, generatedAt: '2026-07-17T00:01:00.000Z' });
   assert.equal(first.release_id, second.release_id);
