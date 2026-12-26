@@ -9,6 +9,10 @@ const SIMPLIFIED = new Map([
   '論论', '訂订', '導导', '漢汉', '書书', '紀纪', '階阶', '層层', '級级',
 ].map(pair => [pair[0], pair[1]]));
 
+export function researchSpelling(text: string): string {
+  return [...text].map(char => SIMPLIFIED.get(char) ?? char).join('');
+}
+
 export function ftsQuery(query: string, researchAliases = false): string {
   const runs = query.normalize('NFKC').match(/[\p{Script=Han}A-Za-z0-9]+/gu) || [];
   const terms: string[] = [];
@@ -25,7 +29,7 @@ export function ftsQuery(query: string, researchAliases = false): string {
   }
   const alternatives = new Set(terms);
   if (researchAliases) {
-    for (const term of terms) alternatives.add([...term].map(char => SIMPLIFIED.get(char) ?? char).join(''));
+    for (const term of terms) alternatives.add(researchSpelling(term));
   }
   return [...alternatives]
     .map((term) => `"${term}"`)

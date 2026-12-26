@@ -3,7 +3,7 @@ import { answerWithEvidence, type Turn } from './ai';
 import { requireAuthenticated, type researchIdentity } from './auth';
 import { HttpError, json } from './http';
 import { enforceRateLimit, hashPrivate } from './security';
-import { researchPassages } from './retrieval';
+import { researchPassages, researchTarget } from './retrieval';
 import type { Env, Session, AiCitation } from './types';
 
 type ResearchSession = Awaited<ReturnType<typeof researchIdentity>>;
@@ -55,10 +55,22 @@ export async function readDialog(env: Env, session: ResearchSession, release: st
 async function research(env: Env, session: Session, query: string, history: Turn[], subjects: string[]) {
   // Keep the existing per-identity evidence and rate gates for composite subjects.
   const questions = history.map(turn => turn.question);
+  const focus = researchTarget(query, questions);
   const selected: string[] = [], omitted: string[] = [];
+  // Complete all quoted-topic checks before dispatch. Only this preflight can
+  // state that no model was called, including for a composite subject.
   for (const name of subjects) {
-    if (subjects.length === 1 || (await researchPassages(env, query, name, questions)).length) selected.push(name);
+    const preflight = subjects.length > 1 || Boolean(focus?.terms.length);
+    if (!preflight || (await researchPassages(env, query, name, questions)).length) selected.push(name);
     else omitted.push(name);
+  }
+  if (!selected.length && focus?.terms.length) {
+    if (focus.subject && subjects[0] && !subjects.includes(focus.subject)) {
+      throw new HttpError(422, '所选学科与提问中的学科不一致。未调用模型，请核对学科筛选。');
+    }
+    const scope = focus.stage + (focus.subject || subjects.join('、'));
+    const label = focus.terms[0].length <= 80 ? `“${focus.terms[0]}”` : '引号中的内容';
+    throw new HttpError(422, `当前${scope}资料库中未找到可引用的${label}正文，无法据此作答。未调用模型，请核对相应版本的原文。`);
   }
   if (!selected.length) throw new HttpError(422, '该学科没有找到可引用的正文，请换个关键词。');
   for (let i = 1; i < selected.length; i++) await enforceRateLimit(env, 'ai-chat', requireAuthenticated(session).slug, 12, 600);

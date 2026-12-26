@@ -14,3 +14,10 @@ test('Chinese research questions become punctuation-free overlapping terms', () 
 test('short explicit keywords remain exact FTS alternatives', () => {
   assert.equal(ftsQuery('核心素养 评价 建议'), '"核心素养" OR "评价" OR "建议"');
 });
+
+test('research spelling preserves both FTS alternatives and never expands ordinary public search', () => {
+  assert.equal(ftsQuery('語文課程', true), '"語文課程" OR "语文课程"');
+  assert.equal(ftsQuery('語文課程'), '"語文課程"');
+  assert.equal(ftsQuery('體現創意表達', true), '"體現創意表達" OR "体现创意表达"');
+  assert.equal(ftsQuery('语文课程', true), ftsQuery('语文课程'));
+});

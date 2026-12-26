@@ -22,7 +22,7 @@ function fixture(t) {
     CREATE TABLE document_classifications(document_id,entity_kind,taxonomy_entity_kind,display_facet,canonical_subject,scope_label,source_subject_label,subject_family,scope_kind);
     CREATE TABLE site_meta(key,value);
     INSERT INTO site_meta VALUES ('current_corpus_release_id','corpus-fixture');
-    INSERT INTO documents VALUES ('doc','测试资料','2022','',1,'初中',2022,'corpus-fixture');
+    INSERT INTO documents VALUES ('doc','测试资料','2022','',1,'义务教育',2022,'corpus-fixture');
     INSERT INTO document_classifications VALUES ('doc','subject','subject','语文','语文',null,null,null,null);
     INSERT INTO paragraphs VALUES (12,'doc',1,'第一段','${evidence}',1,1);
     INSERT INTO paragraph_fts SELECT body,'',document_id,id FROM paragraphs;
@@ -156,8 +156,8 @@ test('zero citation eligibility and oversized evidence remain distinct refusals 
   db.exec('UPDATE paragraphs SET citation_allowed=0');
   const refused = await send(await read(), first);
   assert.equal(refused.status, 422);
-  assert.match((await refused.json()).error, /没有找到足够证据/);
-  db.prepare('UPDATE paragraphs SET citation_allowed=1,body=?').run('文字'.repeat(50000));
+  assert.match((await refused.json()).error, /未找到可引用.*未调用模型/);
+  db.prepare('UPDATE paragraphs SET citation_allowed=1,body=?').run('文学阅读与创意表达' + '文字'.repeat(50000));
   const big = await send(await read(), first);
   assert.equal(big.status, 422);
   assert.match((await big.json()).error, /篇幅/);
@@ -216,7 +216,7 @@ test('the research view restores every question, answer and citation without a P
     const type = text => { query.value = text; query.listeners.input(); };
     const submit = async text => { type(text); await el('#ai-form').listeners.submit({ preventDefault() {} }); };
     const switchTo = async name => { el('#ai-subject').value = name; await el('#ai-subject').listeners.change(); };
-    return { query, type, submit, switchTo, html: () => el('#ai-turns').innerHTML, window };
+    return { query, type, submit, switchTo, html: () => el('#ai-turns').innerHTML, status: () => el('#ai-status').textContent, window };
   }
   let view = await mount();
   await view.submit(first);
@@ -250,7 +250,13 @@ test('the research view restores every question, answer and citation without a P
   assert.equal(view.query.value, '');
   assert.equal(view.html(), '');
   assert.equal(storage.size, 0);
-  assert.equal((await mount()).html(), before);
+  const fresh = await mount();
+  assert.equal(fresh.html(), before);
+  const missing = '義務教育語文課程標準對「火星觀測記錄」有什麼要求？';
+  await fresh.submit(missing);
+  assert.match(fresh.status(), /义务教育语文.*未找到可引用.*火星觀測記錄.*未调用模型/);
+  assert.equal(fresh.query.value, missing);
+  assert.equal(fresh.html(), before);
   assert.equal(calls.length, 2);
 });
 
@@ -267,4 +273,81 @@ test('competing identical submissions make one claim, preserving long Unicode an
   assert.equal((await send(state, follow)).status, 200);
   assert.equal(calls[1].contents[0].parts[0].text, question);
   assert.equal(calls[1].contents[1].parts[0].text, state.turns[0].answer);
+});
+
+const quotedTopic = '義務教育語文課程標準對「文學閱讀與創意表達」提出什麼學習要求？請據所引正文簡答。';
+const genericFollowUp = '根据刚才检索到的课标正文，请概括其中对学生的一个具体要求。用原文中有明确依据的一句话回答。';
+
+function competingDocuments(db) {
+  db.exec(`
+    INSERT INTO documents VALUES ('tech','普通高中通用技术课程标准','2020','',1,'普通高中',2020,'corpus-fixture');
+    INSERT INTO documents VALUES ('hs','普通高中语文课程标准','2020','',1,'普通高中',2020,'corpus-fixture');
+    INSERT INTO documents VALUES ('math','义务教育数学课程标准','2022','',1,'义务教育',2022,'corpus-fixture');
+    INSERT INTO document_classifications VALUES ('tech','subject','subject','技术','通用技术',null,null,null,null);
+    INSERT INTO document_classifications VALUES ('hs','subject','subject','语文','语文',null,null,null,null);
+    INSERT INTO document_classifications VALUES ('math','subject','subject','数学','数学',null,null,null,null);
+    UPDATE paragraphs SET body='本学习任务群包括文学阅读与 创意表达' WHERE id=12;
+    INSERT INTO paragraphs VALUES (13,'doc',1,'要求','学生应当阅读作品并表达自己的感受。',1,2);
+    INSERT INTO paragraphs VALUES (14,'doc',1,'已关闭','不得引用这段内容。',0,3);
+    INSERT INTO paragraphs VALUES (15,'doc',2,'其他任务群','无关的后续章节。',1,4);
+    INSERT INTO paragraphs VALUES (16,'doc',3,'通用描述','义务教育语文课程标准提出什么学习要求，依据所引正文简答。',1,5);
+    INSERT INTO paragraphs VALUES (13748,'tech',1,'技术','根据刚才检索到的课标正文，请概括其中对学生的一个具体要求。用原文中有明确依据的一句话回答。工程设计与技术。',1,1);
+    INSERT INTO paragraphs VALUES (45,'hs',1,'高中','文学阅读与创意表达。',1,1);
+    INSERT INTO paragraphs VALUES (46,'math',1,'数学','文学阅读与创意表达。',1,1);
+    DELETE FROM paragraph_fts;
+    INSERT INTO paragraph_fts SELECT body,'',document_id,id FROM paragraphs;
+  `);
+}
+
+test('quoted topic and generic refinement retrieve the same eligible compulsory Chinese passages ahead of unrelated trigram hits', async t => {
+  const { db, calls, read, send } = fixture(t);
+  competingDocuments(db);
+  const broad = db.prepare('SELECT paragraph_id FROM paragraph_fts WHERE paragraph_fts MATCH ? ORDER BY rank LIMIT 1');
+  assert.equal(broad.get(ftsQuery(genericFollowUp, true)).paragraph_id, 13748);
+  for (const question of [quotedTopic, genericFollowUp, '請針對剛才的課標正文，簡要說明對學生的一個具體要求。', '请把上一答浓缩成一句话。']) {
+    const result = await send(await read(), question);
+    assert.equal(result.status, 200);
+    const answer = await result.json();
+    assert.equal(answer.mode, 'answer');
+    const request = calls.at(-1);
+    const prompt = request.contents.at(-1).parts[0].text;
+    assert.ok(prompt.includes(question));
+    assert.ok(prompt.includes('学生应当阅读作品并表达自己的感受。'));
+    assert.ok(prompt.includes('文学阅读与 创意表达'));
+    assert.deepEqual(request.generationConfig.responseJsonSchema.properties.claims.items.properties.ids.items.enum, [12, 13]);
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('explicit changes of topic do not borrow prior paragraphs; filters never relax on a quote miss', async t => {
+  const { db, read, send, calls } = fixture(t);
+  competingDocuments(db);
+  assert.equal((await send(await read(), quotedTopic)).status, 200);
+  const next = '根据刚才的讨论，改查普通高中通用技术课程标准中“工程设计与技术”的要求。';
+  assert.equal((await send(await read(), next)).status, 200);
+  assert.deepEqual(calls.at(-1).generationConfig.responseJsonSchema.properties.claims.items.properties.ids.items.enum, [13748]);
+  const unrelated = '根据刚才的回答，请查义务教育语文课程标准中「火星观测记录表」提出的具体要求。';
+  assert.equal((await send(await read(), unrelated)).status, 422);
+  assert.equal((await send(await read('chinese'), next)).status, 422);
+  db.exec('UPDATE paragraphs SET citation_allowed=0 WHERE id=12');
+  assert.equal((await send(await read(), quotedTopic)).status, 422);
+  assert.equal(calls.length, 2);
+});
+
+test('a catalog title without paragraphs explains the scoped refusal, keeps the question and never dispatches', async t => {
+  const { db, request, read, send, calls } = fixture(t);
+  competingDocuments(db);
+  db.exec("DELETE FROM paragraphs WHERE document_id='doc'");
+  const refusal = await send(await read(), quotedTopic);
+  assert.equal(refusal.status, 422);
+  const { error } = await refusal.json();
+  assert.match(error, /义务教育语文.*未找到可引用.*文學閱讀與創意表達.*未调用模型/);
+  const state = await read();
+  assert.equal(state.pending, false);
+  assert.equal(state.question, quotedTopic);
+  assert.equal(state.turns.length, 0);
+  const legacy = await request('/api/ai/chat', { query: quotedTopic });
+  assert.equal(legacy.status, 422);
+  assert.equal((await legacy.json()).error, '资料库中没有找到足够证据，请调整关键词或取消学科筛选');
+  assert.equal(calls.length, 0);
 });
