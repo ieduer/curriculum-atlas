@@ -8,6 +8,7 @@ interface SearchFilters {
   subject?: string;
   stage?: string;
   limit?: number;
+  researchAliases?: boolean;
 }
 
 export async function retrieve(env: Env, filters: SearchFilters): Promise<Passage[]> {
@@ -17,7 +18,7 @@ export async function retrieve(env: Env, filters: SearchFilters): Promise<Passag
   const subject = normalizePublicSubjectQuery(textParam(filters.subject || '', 40));
   const subjectSecondary = secondarySubjectIdentity(subject);
   const stage = textParam(filters.stage || '', 40);
-  const match = ftsQuery(query);
+  const match = ftsQuery(query, filters.researchAliases);
   if (match) {
     const result = await env.DB.prepare(
       `SELECT p.id, p.document_id, d.title, dc.entity_kind, dc.taxonomy_entity_kind, dc.display_facet,
@@ -63,4 +64,28 @@ export async function retrieve(env: Env, filters: SearchFilters): Promise<Passag
      ORDER BY d.sort_year DESC, p.ordinal ASC LIMIT ?`,
   ).bind(like, subject, subject, subjectSecondary, stage, stage, limit).all<Passage>();
   return fallback.results;
+}
+
+// A purely referential follow-up may have no searchable curriculum words.
+// Resolve it to a prior *question* only in a server-verified thread. Always
+// search the live, subject-filtered corpus again. Never reuse model prose or
+// citation ids as evidence. Do not fall back for an unrelated new question.
+function refinement(query: string): boolean {
+  if (query.length > 120) return false;
+  const text = query.replace(/[\s，。、：,!！?？]/gu, '');
+  const references = /上(?:一)?(?:題|题|問|问|答|段|句|輪|轮|次|個回答|个回答|則回答|则回答)|剛才|刚才|前面|上述|以上|這一點|这一点|這個|这个|再/gu;
+  const rest = text.replace(references, '');
+  if (rest === text) return false;
+  // Strip request wording only. Any new topic must stand on its own evidence.
+  return !rest
+    .replace(/能否|可以|麻煩|麻烦|沿用|承接|根據|根据|依據|依据|針對|针对|內容|内容|回答|結論|结论|原文|證據|证据|引文|例子/gu, '')
+    .replace(/具體|具体|簡短|简短|詳細|详细|簡要|简要|進一步|进一步|解釋|解释|說明|说明|概括|總結|总结|補充|补充|整理|濃縮|浓缩|縮短|缩短/gu, '')
+    .replace(/[請请把將将就用從从的舉举給给出成為为一兩两個个句話话嗎吗呢]/gu, '');
+}
+
+export async function researchPassages(env: Env, query: string, subject: string, previousQuestions: string[]) {
+  const current = await retrieve(env, { query, subject, limit: 10, researchAliases: true });
+  if (current.length || !refinement(query)) return current;
+  const topic = previousQuestions.slice().reverse().find(question => !refinement(question));
+  return topic ? retrieve(env, { query: topic, subject, limit: 10, researchAliases: true }) : [];
 }

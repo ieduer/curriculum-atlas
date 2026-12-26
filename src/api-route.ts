@@ -2,7 +2,7 @@
 // Unknown paths must not pay for the full corpus consistency check.
 type PlainRoute = 'health' | 'me' | 'meta' | 'documents' | 'search' | 'insights'
   | 'terms' | 'compare' | 'source-manifest' | 'comments' | 'create-comment'
-  | 'admin-summary' | 'ai-chat';
+  | 'admin-summary' | 'ai-chat' | 'ai-dialog' | 'ai-new';
 type ResourceRoute = 'document' | 'historical-pdf' | 'historical-item'
   | 'report-comment' | 'moderate-comment';
 export type ApiRoute = { kind: PlainRoute } | { kind: ResourceRoute; id: string };
@@ -14,7 +14,7 @@ export function resolveApiRoute(path: string, method: string): ApiRoute | null {
       '/api/documents': 'documents', '/api/search': 'search',
       '/api/insights': 'insights', '/api/terms': 'terms', '/api/compare': 'compare',
       '/api/source-manifest': 'source-manifest', '/api/comments': 'comments',
-      '/api/admin/summary': 'admin-summary',
+      '/api/admin/summary': 'admin-summary', '/api/ai/dialog': 'ai-dialog',
     };
     if (Object.hasOwn(plain, path)) return { kind: plain[path] };
     const document = path.match(/^\/api\/documents\/([a-z0-9-]+)$/);
@@ -26,6 +26,7 @@ export function resolveApiRoute(path: string, method: string): ApiRoute | null {
   }
   if (method === 'POST') {
     if (path === '/api/comments') return { kind: 'create-comment' };
+    if (path === '/api/ai/dialog') return { kind: 'ai-new' };
     if (path === '/api/ai/chat') return { kind: 'ai-chat' };
     const report = path.match(/^\/api\/comments\/([a-f0-9-]+)\/report$/);
     if (report) return { kind: 'report-comment', id: report[1] };

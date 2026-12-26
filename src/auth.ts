@@ -1,3 +1,4 @@
+import { hashPrivate } from './security';
 import { HttpError } from './http';
 import type { Env, Session, SessionUser } from './types';
 
@@ -39,4 +40,26 @@ export function requireAdmin(session: Session): SessionUser {
   const user = requireAuthenticated(session);
   if (!session.admin) throw new HttpError(403, '此操作仅限已配置的内容管理员');
   return user;
+}
+
+// The public /api/session object may omit the numeric user id. Use the
+// server-verified, immutable account scope from the same cookie, never a slug,
+// mutable profile field or client-supplied user id.
+export async function researchIdentity(request: Request, env: Env, session: Session) {
+  requireAuthenticated(session);
+  const cookie = sessionCookie(request);
+  if (!cookie || !env.USER_CENTER) throw new HttpError(401, '请重新登录');
+  const response = await env.USER_CENTER.fetch(new Request('https://user-center.internal/api/learning-operations?context=1', {
+    headers: { cookie, accept: 'application/json' },
+  }));
+  if (!response.ok) throw new HttpError(response.status === 401 ? 401 : 503, '无法确认研究账号');
+  const data = await response.json<{ ok?: boolean; scope?: string; schemaVersion?: string }>();
+  if (!data.ok || data.schemaVersion !== 'bdfz-learning-operation-v1' || !data.scope || !/^[a-f0-9]{64}$/.test(data.scope)) {
+    throw new HttpError(503, '无法确认研究账号');
+  }
+  return {
+    ...session,
+    researchOwner: await hashPrivate(`curriculum:research:v1:${data.scope}`, env),
+    viewer: await hashPrivate(`curriculum:viewer:v1:${data.scope}`, env),
+  };
 }

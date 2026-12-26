@@ -21,6 +21,7 @@ const routes = [
   ['GET', '/api/comments', 'comments'], ['POST', '/api/comments', 'create-comment'],
   ['POST', '/api/comments/ab-123/report', 'report-comment', 'ab-123'],
   ['PATCH', '/api/admin/comments/ab-123', 'moderate-comment', 'ab-123'],
+  ['GET', '/api/ai/dialog', 'ai-dialog'], ['POST', '/api/ai/dialog', 'ai-new'],
   ['GET', '/api/admin/summary', 'admin-summary'], ['POST', '/api/ai/chat', 'ai-chat'],
 ];
 

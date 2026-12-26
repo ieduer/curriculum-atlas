@@ -370,6 +370,12 @@ html[data-route="app"] #app-view { display: block !important; }
 .app-view { min-height: 60vh; }
 .app-shell { padding-top: 4px; padding-bottom: 30px; }
 .reader { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; margin-top: 10px; }
+.research { grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr); }
+.research .panel { min-width: 0; overflow-wrap: anywhere; }
+.research article + article { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 18px; }
+.research article h3 { color: var(--ink-faint); font: 600 14px var(--sans); }
+.research-question { white-space: pre-wrap; font-weight: 600; margin: 6px 0 12px; }
+.research summary { cursor: pointer; color: var(--seal); }
 .reader-side { position: sticky; top: 76px; }
 .reader-main > h1 { font-size: clamp(1.45rem, 2.6vw, 2rem); }
 .para { padding: 10px 2px; border-bottom: 1px dashed var(--line); }

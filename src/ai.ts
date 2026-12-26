@@ -1,6 +1,6 @@
 import { HttpError } from './http';
 import { hashPrivate, sha256 } from './security';
-import { retrieve } from './retrieval';
+import { researchPassages } from './retrieval';
 import type { AiCitation, Env, Passage, Session } from './types';
 
 const STRUCTURAL_HEADINGS = new Set([
@@ -213,6 +213,15 @@ export function checkHistory(input: unknown): Turn[] {
   return input.map(({ question, answer }) => ({ question, answer }));
 }
 
+export function requireResearchGateway(env: Env): string {
+  if (String(env.APIS_ENABLED || 'true').toLowerCase() !== 'true') {
+    throw new HttpError(503, '当前环境已停用共享 AI 路径');
+  }
+  const callerToken = String(env.APIS_CALLER_TOKEN || '').trim();
+  if (!callerToken) throw new HttpError(503, '共享 AI 调用凭证不可用');
+  return callerToken;
+}
+
 export async function answerWithEvidence(
   env: Env,
   session: Session,
@@ -220,13 +229,10 @@ export async function answerWithEvidence(
   subject: string,
   history: Turn[] = [],
   showSourcesOnRejection = false,
+  verifiedQuestions: string[] = [],
 ): Promise<{ answer: string; mode?: 'sources_only'; citations: AiCitation[]; retrievalCount: number; contextCount: number }> {
-  if (String(env.APIS_ENABLED || 'true').toLowerCase() !== 'true') {
-    throw new HttpError(503, '当前环境已停用共享 AI 路径');
-  }
-  const callerToken = String(env.APIS_CALLER_TOKEN || '').trim();
-  if (!callerToken) throw new HttpError(503, '共享 AI 调用凭证不可用');
-  const retrieved = await retrieve(env, { query, subject, limit: 10 });
+  const callerToken = requireResearchGateway(env);
+  const retrieved = await researchPassages(env, query, subject, verifiedQuestions);
   if (retrieved.length === 0) throw new HttpError(422, '资料库中没有找到足够证据，请调整关键词或取消学科筛选');
   const passages = selectContextPassages(retrieved);
   if (passages.length === 0) throw new HttpError(422, '检索到的证据篇幅超出 AI 服务上限，请直接查看检索证据');

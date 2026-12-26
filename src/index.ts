@@ -1,7 +1,8 @@
-import { answerWithEvidence, checkHistory } from './ai';
+import { answerWithEvidence, checkHistory, requireResearchGateway } from './ai';
 import { resolveApiRoute } from './api-route';
-import { getSession, requireAdmin, requireAuthenticated } from './auth';
+import { getSession, requireAdmin, requireAuthenticated, researchIdentity } from './auth';
 import { clampInt, HttpError, json, readJson, requireSameOrigin, secureHeaders, textParam } from './http';
+import { readDialog, subjectsFor, updateDialog, type DialogInput } from './research';
 import { retrieve } from './retrieval';
 import { enforceRateLimit, verifyTurnstile } from './security';
 import {
@@ -74,6 +75,7 @@ interface CommentInput {
 }
 
 interface AiInput {
+  dialog?: DialogInput;
   history?: unknown;
   query?: string;
   subject?: string;
@@ -824,7 +826,12 @@ async function compare(url: URL, env: Env): Promise<Response> {
 }
 
 async function me(request: Request, env: Env): Promise<Response> {
-  return json(await getSession(request, env));
+  const session = await getSession(request, env);
+  if (session.authenticated && new URL(request.url).searchParams.get('research') === '1') {
+    const { viewer } = await researchIdentity(request, env, session);
+    return json({ authenticated: true, viewer });
+  }
+  return json(session);
 }
 
 async function listComments(url: URL, env: Env, session: Session): Promise<Response> {
@@ -935,16 +942,23 @@ async function adminSummary(env: Env, session: Session): Promise<Response> {
   return json({ pending, reports, aiFailures, audits: audits.results });
 }
 
-async function aiChat(request: Request, env: Env, session: Session): Promise<Response> {
+async function aiChat(request: Request, env: Env, session: Session, release: string, ctx?: ExecutionContext): Promise<Response> {
   requireSameOrigin(request, env);
   const user = requireAuthenticated(session);
   await enforceRateLimit(env, 'ai-chat', user.slug, 12, 600);
   const input = await readJson<AiInput>(request, 100_000);
   const history = checkHistory(input.history);
-  const query = String(input.query || '').trim();
+  const rawQuery = String(input.query || '');
+  const query = input.dialog ? rawQuery : rawQuery.trim();
   if (query.length > 4000) throw new HttpError(413, '问题超过 4000 字符，请分段提问');
   const subject = normalizePublicSubjectQuery(textParam(input.subject || '', 40));
-  if (query.length < 8) throw new HttpError(400, '问题至少需要 8 个字符');
+  if (query.trim().length < 8) throw new HttpError(400, '问题至少需要 8 个字符');
+  if (input.dialog) {
+    if (input.dialog.reset !== undefined) throw new HttpError(400, '请求格式无效');
+    requireResearchGateway(env);
+    for (const name of subjectsFor(input.dialog.scope)) await requireExactQueryIdentity(env, name);
+    return updateDialog(env, await researchIdentity(request, env, session), release, input.dialog, query, history, ctx);
+  }
   await requireExactQueryIdentity(env, subject);
   return json(await answerWithEvidence(env, session, query, subject, history, true));
 }
@@ -1281,7 +1295,7 @@ async function historicalReaderPdf(
   );
 }
 
-async function api(request: Request, env: Env, url: URL): Promise<Response> {
+async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const { pathname } = url;
   const method = request.method;
   if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { allow: 'GET, POST, PATCH, OPTIONS' } });
@@ -1314,19 +1328,29 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
   if (route.kind === 'report-comment') return reportComment(request, env, session, route.id);
   if (route.kind === 'moderate-comment') return moderateComment(request, env, session, route.id);
   if (route.kind === 'admin-summary') return adminSummary(env, session);
-  if (route.kind === 'ai-chat') return aiChat(request, env, session);
+  if (route.kind === 'ai-dialog') {
+    return readDialog(env, await researchIdentity(request, env, session), corpus.release_id, url.searchParams.get('scope') || '');
+  }
+  if (route.kind === 'ai-new') {
+    requireSameOrigin(request, env);
+    const user = requireAuthenticated(session);
+    await enforceRateLimit(env, 'ai-new', user.slug, 12, 600);
+    const { scope, guard } = await readJson<DialogInput>(request, 1024);
+    return updateDialog(env, await researchIdentity(request, env, session), corpus.release_id, { scope, guard, reset: true }, '', []);
+  }
+  if (route.kind === 'ai-chat') return aiChat(request, env, session, corpus.release_id, ctx);
   throw new HttpError(404, 'API 路径不存在');
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const requestId = crypto.randomUUID();
     const url = new URL(request.url);
     try {
       const response = url.pathname === '/__caller-check'
         ? await callerCheck(request, env)
         : url.pathname.startsWith('/api/')
-        ? await api(request, env, url)
+        ? await api(request, env, url, ctx)
         : await env.ASSETS.fetch(request);
       const headers = new Headers(response.headers);
       headers.set('x-request-id', requestId);

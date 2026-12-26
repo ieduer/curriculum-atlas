@@ -370,36 +370,8 @@ async function renderSearch(root) {
 
 // ---------- AI research ----------
 
-async function researchSubject(query, subject, history) {
-  if (!subject) {
-    const data = await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: '', history }) });
-    return { ...data, canonicalSubjects: [], omittedSubjects: [] };
-  }
-  const checks = await Promise.all(subject.api.map(async (name) => ({ name, data: await api(`/api/search?q=${encodeURIComponent(query)}&subject=${encodeURIComponent(name)}`) })));
-  const evidenced = checks.filter(({ data }) => (data.passages || []).length);
-  const omittedSubjects = checks.filter(({ data }) => !(data.passages || []).length).map(({ name }) => name);
-  if (!evidenced.length) throw new Error('该学科没有找到可引用的正文，请换个关键词。');
-  const answers = await Promise.all(evidenced.map(async ({ name }) => ({
-    name,
-    data: await api('/api/ai/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, subject: name, history }) }),
-  })));
-  const canonicalSubjects = answers.map(({ name }) => name);
-  const multiple = answers.length > 1;
-  const answer = answers.map(({ name, data }) => (multiple ? `【${name}】\n${data.answer}` : data.answer)).join('\n\n');
-  const boundary = omittedSubjects.length ? `\n\n证据边界：已分别检索 ${canonicalSubjects.join('、')}；${omittedSubjects.join('、')} 没有可引正文，未生成结论。` : '';
-  const seen = new Set();
-  return {
-    mode: answers.some(({ data }) => data.mode === 'sources_only') ? 'sources_only' : 'answer',
-    answer: `${answer}${boundary}`,
-    citations: answers.flatMap(({ data }) => data.citations || []).filter((citation) => !seen.has(citation.paragraphId) && seen.add(citation.paragraphId)),
-    retrievalCount: answers.reduce((total, { data }) => total + Number(data.retrievalCount || 0), 0),
-    canonicalSubjects,
-    omittedSubjects,
-  };
-}
-
 async function renderAi(root) {
-  const [me, catalog] = await Promise.all([loadMe(), loadCatalog()]);
+  const [me, catalog] = await Promise.all([api('/api/me?research=1', { cache: 'no-store' }), loadCatalog()]);
   setTitle('证据研究');
   const url = new URL(location.href);
   const preset = subjectBySlugOrName(catalog, url.searchParams.get('subject') || '');
@@ -410,56 +382,175 @@ async function renderAi(root) {
   const options = catalog.subjects.filter((item) => item.api.length)
     .map((item) => `<option value="${h(item.slug)}"${preset?.slug === item.slug ? ' selected' : ''}>${h(item.name)}</option>`).join('');
   root.innerHTML = `<header class="page-head"><h1>证据研究</h1><p class="lede">每个事实都必须回到 [P:编号] 段落；检索不到证据时不会用模型常识补齐。</p></header>
-<div class="reader">
-  <form class="panel form" id="ai-form">
+<div class="reader research">
+  <form class="panel form" id="ai-form" autocomplete="off">
     <label for="ai-query">研究问题</label>
-    <textarea id="ai-query" name="query" rows="6" minlength="8" required placeholder="例如：义务教育语文从 2011 版到 2022 版，课程内容的组织方式有哪些可核验的变化？"></textarea>
+    <textarea id="ai-query" autocomplete="off" name="query" rows="6" minlength="8" required placeholder="例如：义务教育语文从 2011 版到 2022 版，课程内容的组织方式有哪些可核验的变化？"></textarea>
     <label for="ai-subject">学科</label>
     <select id="ai-subject" name="subject"><option value="">跨学科</option>${options}</select>
-    <button class="button" type="submit">检索并回答</button><button type="reset" class="button">新对话</button>
+    <button class="button" type="submit" disabled>检索并回答</button>
+    <button type="button" class="button" id="ai-new" disabled>新对话</button>
+    <p class="panel-note">已提交的提问、回答和引文按账号与学科保存。未提交的草稿只留在本标签页。</p>
+    <p class="form-status" id="ai-status" role="status">正在读取对话…</p>
   </form>
-  <section class="panel"><h2>回答与引文</h2><div class="answer" id="ai-answer">尚未提问。</div><ol class="hits" id="ai-citations"></ol></section>
+  <section class="panel"><h2>回答与引文</h2><div id="ai-turns"></div></section>
 </div>`;
-  const history = [];
-  const reset = () => {
-    history.length = 0;
-    $('#ai-answer', root).textContent = '尚未提问。';
-    $('#ai-citations', root).replaceChildren();
-  };
-  $('#ai-form', root).addEventListener('reset', reset);
-  $('#ai-subject', root).addEventListener('change', reset);
-  $('#ai-form', root).addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const button = $('button', form);
-    const answer = $('#ai-answer', root);
-    button.disabled = true;
-    const values = Object.fromEntries(new FormData(form));
-    for (const el of form.elements) el.disabled = true;
-    $('#ai-citations', root).replaceChildren();
-    answer.textContent = '正在检索已核正文并校验引文编号…';
+  const form = $('#ai-form', root);
+  const query = $('#ai-query', root);
+  const scope = $('#ai-subject', root);
+  const turns = $('#ai-turns', root);
+  const status = $('#ai-status', root);
+  const send = $('button[type="submit"]', form);
+  const start = $('#ai-new', form);
+  let dialog = null;
+  let busy = false;
+  let closed = false;
+
+  function controls(locked) {
+    busy = locked;
+    scope.disabled = locked;
+    query.disabled = locked || !dialog || dialog.pending;
+    send.disabled = query.disabled;
+    start.disabled = locked || !dialog;
+  }
+  const draftPrefix = `curriculum:research:v1:${me.viewer}:`;
+  const drafts = new Map();
+  function draft(state, text) {
+    if (!state) return '';
+    const key = draftPrefix + state.draftKey;
+    if (text !== undefined) {
+      const value = text ? JSON.stringify({ text, count: state.turns.length }) : '';
+      if (value) drafts.set(key, value);
+      else drafts.delete(key);
+      try {
+        if (value) sessionStorage.setItem(key, value);
+        else sessionStorage.removeItem(key);
+      } catch { /* Keep the current page's drafts if tab storage is blocked. */ }
+      return '';
+    }
     try {
-      const subject = subjectBySlugOrName(catalog, values.subject);
-      if (values.query.trim().length > 4000) throw new Error('问题超过 4000 字符，请分段提问');
-      const data = await researchSubject(values.query, subject, history);
-      history.push({ question: values.query.trim(), answer: data.answer });
-      answer.textContent = data.answer;
-      $('#ai-citations', root).innerHTML = data.citations.map((citation) => `<li><a href="/document/${h(citation.documentId)}#p-${h(citation.paragraphId)}">[P:${h(citation.paragraphId)}] ${h(citation.title)}</a><small>${h(citation.entityLabel || citation.subject || '')} · ${h(citation.locator || '')}</small><p>${h(citation.excerpt || '')}</p></li>`).join('');
-      if (data.mode === 'sources_only') return;
+      const saved = JSON.parse(drafts.get(key) || sessionStorage.getItem(key) || 'null');
+      if (saved && !state.turns.slice(saved.count).some(t => t.question === saved.text)) return saved.text;
+      if (saved) draft(state, '');
+    } catch { /* Ignore unavailable or corrupted draft storage. */ }
+    return '';
+  }
+  function invalidate(clearDrafts = true) {
+    if (closed) return;
+    closed = true;
+    drafts.clear();
+    if (clearDrafts) {
+      try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const key = sessionStorage.key(i);
+          if (key?.startsWith(draftPrefix)) sessionStorage.removeItem(key);
+        }
+      } catch { /* Storage unavailable. */ }
+    }
+    dialog = null;
+    query.value = '';
+    turns.replaceChildren();
+    root.innerHTML = '<p>登录状态已变化，已隐藏本页对话。<a href="">重新载入</a></p>';
+    root.hidden = false;
+  }
+  async function sameAccount() {
+    if (closed) return false;
+    const fresh = await api('/api/me?research=1', { cache: 'no-store' }).catch(() => null);
+    if (closed) return false;
+    if (!fresh?.authenticated || !me.viewer || fresh.viewer !== me.viewer) invalidate(Boolean(fresh));
+    return !closed;
+  }
+  window.addEventListener('bdfz:session-invalidated', () => invalidate());
+  window.addEventListener('pagehide', () => { root.hidden = true; });
+  const resume = async () => {
+    if (await sameAccount() && !document.hidden) root.hidden = false;
+  };
+  window.addEventListener('pageshow', event => { if (event.persisted) return resume(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) root.hidden = true;
+    else resume();
+  });
+  window.addEventListener('focus', () => { if (!document.hidden && !closed) resume(); });
+
+  function show(state) {
+    if (closed) return;
+    if (state.viewer !== me.viewer || state.scope !== scope.value || !state.guard) return invalidate();
+    dialog = state;
+    turns.innerHTML = state.turns.map(({ question, answer, citations }, i) => {
+      const latest = i === state.turns.length - 1;
+      return `<article>
+        <h3>第 ${i + 1} 问</h3><p class="research-question">${h(question)}</p>
+        <div class="answer"${latest ? ' id="ai-answer"' : ''}>${h(answer)}</div>
+        <details${latest ? ' open' : ''}><summary>查看引文（${citations.length}）</summary>
+        <ol class="hits"${latest ? ' id="ai-citations"' : ''}>${citations.map(c => `<li><a href="/document/${h(c.documentId)}#p-${h(c.paragraphId)}">[P:${h(c.paragraphId)}] ${h(c.title)}</a><small>${h(c.entityLabel || c.subject || '')} · ${h(c.locator || '')}</small><p>${h(c.excerpt || '')}</p></li>`).join('')}</ol></details>
+      </article>`;
+    }).join('') || '<p>尚未提问。</p>';
+    query.value = state.pending ? state.question : draft(state) || state.question;
+    status.textContent = state.pending ? '上次请求尚未确认完成。请刷新查看，不会自动重发。'
+      : state.question ? '上次提问未完成，已保留原文。' : state.turns.length ? '对话已保存。' : '';
+  }
+  async function restore(message = '') {
+    controls(true);
+    try {
+      const state = await api(`/api/ai/dialog?scope=${encodeURIComponent(scope.value)}`, { cache: 'no-store' });
+      if (await sameAccount()) show(state);
+      if (message && !state.pending && (!state.turns.length || state.question || query.value)) status.textContent = message;
+    } catch {
+      if (!await sameAccount()) return;
+      dialog = null;
+      status.textContent = '未能读取最新对话，请刷新。不会自动重发。';
+    } finally { controls(false); }
+  }
+  query.addEventListener('input', () => draft(dialog, query.value));
+  scope.addEventListener('change', async () => {
+    if (busy || closed) return;
+    dialog = null;
+    turns.replaceChildren();
+    query.value = '';
+    status.textContent = '正在读取对话…';
+    if (scope.value) url.searchParams.set('subject', scope.value);
+    else url.searchParams.delete('subject');
+    window.history.replaceState(null, '', url);
+    await restore();
+  });
+  async function submit(reset) {
+    if (busy || !dialog || closed || (dialog.pending && !reset)) return;
+    const queryText = query.value;
+    if (!reset && (queryText.trim().length < 8 || queryText.length > 4000)) {
+      status.textContent = '请用 8 至 4000 个字符提问。';
+      return;
+    }
+    const previous = dialog;
+    const change = { scope: previous.scope, guard: previous.guard };
+    const body = reset ? change : {
+      dialog: change, query: queryText,
+      history: previous.turns.map(({ question, answer }) => ({ question, answer })),
+    };
+    controls(true);
+    status.textContent = reset ? '正在开启新对话…' : '正在检索已核正文并校验引文编号…';
+    try {
+      if (!await sameAccount()) return;
+      const data = await api(reset ? '/api/ai/dialog' : '/api/ai/chat', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!await sameAccount()) return;
+      draft(previous, '');
+      show(reset ? data : data.dialog);
+      if (closed || reset || data.mode === 'sources_only') return;
       window.BdfzIdentity?.recordEvent?.({
         siteKey: 'curriculum', recordKey: `ai-research:${Date.now()}`, title: '课程标准证据研究', summary: '完成一次带引文的课程标准研究',
         itemGroup: 'teacher-research', itemType: 'rag-query', contentFormat: 'curriculum-atlas-rag-v1', sourceUrl: location.href,
-        payload: { eventName: 'ai_evidence_research', subject: subject?.slug || 'cross-subject', canonicalSubjectCount: data.canonicalSubjects.length, retrievalCount: data.retrievalCount },
+        payload: { eventName: 'ai_evidence_research', subject: previous.scope || 'cross-subject', canonicalSubjectCount: data.canonicalSubjects.length, retrievalCount: data.retrievalCount },
       })?.catch?.(() => {});
     } catch (error) {
-      answer.textContent = error.message;
-    } finally {
-      for (const el of form.elements) el.disabled = false;
-    }
-  });
+      // A lost reply may already have committed. Read the same scope, never retry the POST.
+      if (!closed) await restore(error.message);
+    } finally { controls(false); }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); return submit(false); });
+  start.addEventListener('click', () => submit(true));
+  await restore();
 }
-
-// ---------- discussions ----------
 
 function setupTurnstile(container, siteKey, callback) {
   if (!siteKey) {
