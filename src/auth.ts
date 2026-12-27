@@ -11,7 +11,7 @@ function adminSet(env: Env): Set<string> {
   return new Set(String(env.ADMIN_SLUGS || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
 }
 
-export async function getSession(request: Request, env: Env): Promise<Session> {
+export async function getSession(request: Request, env: Env, requireConfirmation = false): Promise<Session> {
   const cookie = sessionCookie(request);
   if (!cookie) return { authenticated: false, user: null, admin: false };
   const sessionRequest = new Request('https://user-center.internal/api/session', {
@@ -20,9 +20,16 @@ export async function getSession(request: Request, env: Env): Promise<Session> {
   const response = env.USER_CENTER
     ? await env.USER_CENTER.fetch(sessionRequest)
     : await fetch(`${env.USER_CENTER_ORIGIN}/api/session`, sessionRequest);
+  if (requireConfirmation && !response.ok && response.status !== 401) {
+    throw new HttpError(503, '暂时无法核实研究账号');
+  }
   if (!response.ok) return { authenticated: false, user: null, admin: false };
   const data = await response.json<{ authenticated?: boolean; user?: SessionUser | null }>()
     .catch(() => ({} as { authenticated?: boolean; user?: SessionUser | null }));
+  if (requireConfirmation && data?.authenticated !== false &&
+      (data?.authenticated !== true || typeof data.user?.slug !== 'string' || !data.user.slug)) {
+    throw new HttpError(503, '暂时无法核实研究账号');
+  }
   const user = data.authenticated && data.user?.slug ? data.user : null;
   return {
     authenticated: Boolean(user),

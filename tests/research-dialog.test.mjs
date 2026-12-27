@@ -183,12 +183,24 @@ test('gateway unavailability and uncertain responses do not dispatch twice or de
   assert.equal(calls.length, 2);
 });
 
+test('research identity distinguishes a temporary User Center failure from logout', async t => {
+  const { request, env } = fixture(t);
+  for (const response of [new Response('', { status: 503 }), new Response('<html>'), Response.json({}), Response.json({ authenticated: true })]) {
+    env.USER_CENTER.fetch = async () => response;
+    assert.equal((await request('/api/me?research=1')).status, 503);
+  }
+  env.USER_CENTER.fetch = async () => Response.json({ authenticated: false });
+  assert.equal((await (await request('/api/me?research=1')).json()).authenticated, false);
+});
+
 test('the research view restores every question, answer and citation without a POST, separates drafts and clears on logout', async t => {
   const { runInNewContext } = await import('node:vm');
   const { request, calls } = fixture(t);
   const src = readFileSync(new URL('../site/app.js', import.meta.url), 'utf8');
   const client = src.slice(0, src.indexOf('function setupTurnstile(')) + '\nrenderAi(root);';
   let actor = 'A';
+  let outage = false;
+  let dropAfterPost = false;
   const storage = new Map();
   const sessionStorage = {
     get length() { return storage.size; },
@@ -202,6 +214,7 @@ test('the research view restores every question, answer and citation without a P
     const el = key => elements[key] ||= {
       value: '', innerHTML: '', listeners: {}, querySelector: el,
       addEventListener(type, fn) { this.listeners[type] = fn; },
+      removeEventListener(type) { delete this.listeners[type]; },
       replaceChildren() { this.innerHTML = ''; },
     };
     const window = el('window');
@@ -209,24 +222,42 @@ test('the research view restores every question, answer and citation without a P
     const root = el('root');
     const fetch = async (path, options) => {
       if (path === '__CATALOG_URL__') return Response.json({ subjects: [{slug: 'chinese', name: '语文', api: ['语文']}] });
+      if (path.startsWith('/api/me') && outage) throw new Error('offline');
+      if (options?.method === 'POST' && dropAfterPost) outage = true;
       return request(path, options?.body && JSON.parse(options.body), actor);
     };
-    await runInNewContext(client, { root, window, document: el('document'), location: { href: 'https://curriculum.bdfz.net/ai' }, URL, sessionStorage, fetch });
+    await runInNewContext(client, { root, window, document: el('document'), location: { href: 'https://curriculum.bdfz.net/ai' }, URL, AbortSignal, sessionStorage, fetch });
     const query = el('#ai-query');
     const type = text => { query.value = text; query.listeners.input(); };
     const submit = async text => { type(text); await el('#ai-form').listeners.submit({ preventDefault() {} }); };
     const switchTo = async name => { el('#ai-subject').value = name; await el('#ai-subject').listeners.change(); };
-    return { query, type, submit, switchTo, html: () => el('#ai-turns').innerHTML, status: () => el('#ai-status').textContent, window };
+    return { query, type, submit, switchTo, html: () => el('#ai-turns').innerHTML, status: () => el('#ai-status').textContent, window,
+      panel: el('.research'), retry: () => el('button').listeners.click() };
   }
   let view = await mount();
   await view.submit(first);
+  dropAfterPost = true;
   await view.submit(follow);
+  assert.equal(calls.length, 2);
+  assert.equal(view.panel.hidden, true);
+  dropAfterPost = outage = false;
+  await view.retry();
+  assert.equal(view.panel.hidden, false);
   assert.equal(calls.length, 2);
   const before = view.html();
   assert.ok(before.includes(first) && before.includes(follow));
   assert.equal(before.match(/学习内容包含创意表达。\[P:12\]/g).length, 2);
   assert.equal(before.match(/href="\/document\/doc#p-12"/g).length, 2);
   view.type('未发送的草稿');
+  outage = true;
+  await view.window.listeners.focus();
+  assert.equal(view.panel.hidden, true);
+  assert.equal(view.query.value, '未发送的草稿');
+  outage = false;
+  await view.window.listeners.focus();
+  assert.equal(view.panel.hidden, false);
+  assert.equal(view.html(), before);
+  assert.equal(view.query.value, '未发送的草稿');
   view = await mount();
   assert.equal(view.html(), before);
   assert.equal(view.query.value, '未发送的草稿');

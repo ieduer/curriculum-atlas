@@ -826,8 +826,9 @@ async function compare(url: URL, env: Env): Promise<Response> {
 }
 
 async function me(request: Request, env: Env): Promise<Response> {
-  const session = await getSession(request, env);
-  if (session.authenticated && new URL(request.url).searchParams.get('research') === '1') {
+  const research = new URL(request.url).searchParams.get('research') === '1';
+  const session = await getSession(request, env, research);
+  if (session.authenticated && research) {
     const { viewer } = await researchIdentity(request, env, session);
     return json({ authenticated: true, viewer });
   }

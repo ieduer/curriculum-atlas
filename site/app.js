@@ -370,9 +370,37 @@ async function renderSearch(root) {
 
 // ---------- AI research ----------
 
+// Only a confirmed guest or a different immutable viewer ends the session.
+async function researchAccount() {
+  try {
+    const response = await fetch('/api/me?research=1', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (response.status === 401) return { authenticated: false };
+    if (!response.ok) return null;
+    const account = await response.json();
+    if (account?.authenticated === false || (account?.authenticated === true
+      && typeof account.viewer === 'string' && /^[a-f0-9]{64}$/.test(account.viewer))) return account;
+  } catch { /* An unavailable account must not erase a draft. */ }
+  return null;
+}
+
 async function renderAi(root) {
-  const [me, catalog] = await Promise.all([api('/api/me?research=1', { cache: 'no-store' }), loadCatalog()]);
+  const [me, catalog] = await Promise.all([researchAccount(), loadCatalog()]);
   setTitle('证据研究');
+  if (!me) {
+    root.innerHTML = '<p role="status">暂时无法核实账号，请稍后重试。</p><button class="button" type="button">重新核实</button>';
+    const retry = $('button', root);
+    const reload = () => {
+      if (document.hidden || retry.disabled) return;
+      retry.disabled = true;
+      window.removeEventListener('focus', reload);
+      document.removeEventListener('visibilitychange', reload);
+      return renderAi(root);
+    };
+    retry.addEventListener('click', reload);
+    window.addEventListener('focus', reload);
+    document.addEventListener('visibilitychange', reload);
+    return;
+  }
   const url = new URL(location.href);
   const preset = subjectBySlugOrName(catalog, url.searchParams.get('subject') || '');
   if (!me.authenticated) {
@@ -382,6 +410,9 @@ async function renderAi(root) {
   const options = catalog.subjects.filter((item) => item.api.length)
     .map((item) => `<option value="${h(item.slug)}"${preset?.slug === item.slug ? ' selected' : ''}>${h(item.name)}</option>`).join('');
   root.innerHTML = `<header class="page-head"><h1>证据研究</h1><p class="lede">每个事实都必须回到 [P:编号] 段落；检索不到证据时不会用模型常识补齐。</p></header>
+<div class="panel" id="ai-account" hidden>
+  <p role="status"></p><button type="button" class="button">重新核实</button>
+</div>
 <div class="reader research">
   <form class="panel form" id="ai-form" autocomplete="off">
     <label for="ai-query">研究问题</label>
@@ -402,9 +433,14 @@ async function renderAi(root) {
   const status = $('#ai-status', root);
   const send = $('button[type="submit"]', form);
   const start = $('#ai-new', form);
+  const panel = $('.research', root);
+  const notice = $('#ai-account', root);
+  const retry = $('button', notice);
   let dialog = null;
   let busy = false;
   let closed = false;
+  let checking = null;
+  let refreshDialog = false;
 
   function controls(locked) {
     busy = locked;
@@ -453,24 +489,49 @@ async function renderAi(root) {
     root.innerHTML = '<p>登录状态已变化，已隐藏本页对话。<a href="">重新载入</a></p>';
     root.hidden = false;
   }
-  async function sameAccount() {
-    if (closed) return false;
-    const fresh = await api('/api/me?research=1', { cache: 'no-store' }).catch(() => null);
-    if (closed) return false;
-    if (!fresh?.authenticated || !me.viewer || fresh.viewer !== me.viewer) invalidate(Boolean(fresh));
-    return !closed;
+  function cover(message = '正在核实账号…', canRetry = false) {
+    panel.hidden = true;
+    notice.hidden = false;
+    $('p', notice).textContent = message;
+    retry.disabled = !canRetry;
+  }
+  function sameAccount() {
+    if (closed || document.hidden) return false;
+    if (checking) return checking;
+    const check = researchAccount().then(fresh => {
+      if (closed || checking !== check || document.hidden) return false;
+      if (!fresh) {
+        cover('暂时无法核实账号。已隐藏对话和草稿，请稍后重试。', true);
+        return false;
+      }
+      if (!fresh.authenticated || fresh.viewer !== me.viewer) {
+        invalidate();
+        return false;
+      }
+      if (!refreshDialog) {
+        panel.hidden = false;
+        notice.hidden = true;
+      }
+      return true;
+    }).finally(() => { if (checking === check) checking = null; });
+    checking = check;
+    return check;
   }
   window.addEventListener('bdfz:session-invalidated', () => invalidate());
-  window.addEventListener('pagehide', () => { root.hidden = true; });
+  function suspend() {
+    checking = null;
+    if (!closed) cover();
+  }
+  window.addEventListener('pagehide', suspend);
   const resume = async () => {
-    if (await sameAccount() && !document.hidden) root.hidden = false;
+    if (closed || document.hidden) return;
+    cover();
+    if (await sameAccount() && refreshDialog && !busy) await restore();
   };
+  retry.addEventListener('click', resume);
   window.addEventListener('pageshow', event => { if (event.persisted) return resume(); });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) root.hidden = true;
-    else resume();
-  });
-  window.addEventListener('focus', () => { if (!document.hidden && !closed) resume(); });
+  document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
+  window.addEventListener('focus', resume);
 
   function show(state) {
     if (closed) return;
@@ -491,19 +552,23 @@ async function renderAi(root) {
   }
   async function restore(message = '') {
     controls(true);
+    refreshDialog = true;
     try {
-      const state = await api(`/api/ai/dialog?scope=${encodeURIComponent(scope.value)}`, { cache: 'no-store' });
-      if (await sameAccount()) show(state);
+      const state = await api(`/api/ai/dialog?scope=${encodeURIComponent(scope.value)}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      if (!await sameAccount()) return;
+      show(state);
+      if (closed) return;
+      refreshDialog = false;
+      panel.hidden = false;
+      notice.hidden = true;
       if (message && !state.pending && (!state.turns.length || state.question || query.value)) status.textContent = message;
     } catch {
-      if (!await sameAccount()) return;
-      dialog = null;
-      status.textContent = '未能读取最新对话，请刷新。不会自动重发。';
+      if (!closed) cover('未能读取最新对话。重试只会读取记录，不会重发问题。', true);
     } finally { controls(false); }
   }
   query.addEventListener('input', () => draft(dialog, query.value));
   scope.addEventListener('change', async () => {
-    if (busy || closed) return;
+    if (busy || closed || panel.hidden) return;
     dialog = null;
     turns.replaceChildren();
     query.value = '';
@@ -514,7 +579,7 @@ async function renderAi(root) {
     await restore();
   });
   async function submit(reset) {
-    if (busy || !dialog || closed || (dialog.pending && !reset)) return;
+    if (busy || !dialog || closed || panel.hidden || (dialog.pending && !reset)) return;
     const queryText = query.value;
     if (!reset && (queryText.trim().length < 8 || queryText.length > 4000)) {
       status.textContent = '请用 8 至 4000 个字符提问。';
@@ -527,15 +592,22 @@ async function renderAi(root) {
       history: previous.turns.map(({ question, answer }) => ({ question, answer })),
     };
     controls(true);
-    status.textContent = reset ? '正在开启新对话…' : '正在检索已核正文并校验引文编号…';
     try {
-      if (!await sameAccount()) return;
+      if (!await sameAccount()) {
+        status.textContent = '尚未提交，请确认后再试。';
+        return;
+      }
+      status.textContent = reset ? '正在开启新对话…' : '正在检索已核正文并校验引文编号…';
+      refreshDialog = true;
       const data = await api(reset ? '/api/ai/dialog' : '/api/ai/chat', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!await sameAccount()) return;
       draft(previous, '');
       show(reset ? data : data.dialog);
+      refreshDialog = false;
+      panel.hidden = false;
+      notice.hidden = true;
       if (closed || reset || data.mode === 'sources_only') return;
       window.BdfzIdentity?.recordEvent?.({
         siteKey: 'curriculum', recordKey: `ai-research:${Date.now()}`, title: '课程标准证据研究', summary: '完成一次带引文的课程标准研究',
