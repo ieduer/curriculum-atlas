@@ -371,9 +371,20 @@ async function renderSearch(root) {
 // ---------- AI research ----------
 
 // Only a confirmed guest or a different immutable viewer ends the session.
-async function researchAccount() {
+async function researchAccount(stillOpening) {
+  const read = () => fetch('/api/me?research=1', {
+    cache: 'no-store', signal: AbortSignal.timeout(stillOpening ? 12000 : 8000),
+  });
   try {
-    const response = await fetch('/api/me?research=1', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    let response = await read().catch(() => null);
+    // Only opening the view may retry. Never repeat dialog or submit requests.
+    if (stillOpening && (!response || ((response.status === 408 || response.status >= 500)
+      && !response.headers.has('Retry-After')))) {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      if (!stillOpening()) return null;
+      response = await read();
+    }
+    if (!response) return null;
     if (response.status === 401) return { authenticated: false };
     if (!response.ok) return null;
     const account = await response.json();
@@ -384,9 +395,14 @@ async function researchAccount() {
 }
 
 async function renderAi(root) {
-  const [me, catalog] = await Promise.all([researchAccount(), loadCatalog()]);
+  let invalidated = false;
+  const invalidateOpening = () => { invalidated = true; };
+  const current = () => !invalidated && !document.hidden;
+  window.addEventListener('bdfz:session-invalidated', invalidateOpening);
+  const [me, catalog] = await Promise.all([researchAccount(current), loadCatalog()])
+    .finally(() => window.removeEventListener('bdfz:session-invalidated', invalidateOpening));
   setTitle('证据研究');
-  if (!me) {
+  if (!me || !current()) {
     root.innerHTML = '<p role="status">暂时无法核实账号，请稍后重试。</p><button class="button" type="button">重新核实</button>';
     const retry = $('button', root);
     const reload = () => {

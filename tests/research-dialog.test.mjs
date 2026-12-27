@@ -382,3 +382,34 @@ test('a catalog title without paragraphs explains the scoped refusal, keeps the 
   assert.equal((await legacy.json()).error, '资料库中没有找到足够证据，请调整关键词或取消学科筛选');
   assert.equal(calls.length, 0);
 });
+
+test('research startup retries one interrupted read only while the page is current', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const src = readFileSync(new URL('../site/app.js', import.meta.url), 'utf8');
+  const account = { authenticated: true, viewer: 'a'.repeat(64) };
+  const code = src.slice(src.indexOf('async function researchAccount('), src.indexOf('async function renderAi('));
+  async function check(first, current, expected, count, persistent = false) {
+    let calls = 0;
+    const fetch = async url => {
+      assert.equal(url, '/api/me?research=1');
+      if (++calls === 1 || persistent) return first();
+      return Response.json(account);
+    };
+    const value = await runInNewContext(code + '\nresearchAccount(current)', {
+      fetch, AbortSignal, current, setTimeout: resolve => resolve(),
+    });
+    assert.deepEqual(value && { ...value }, expected);
+    assert.equal(calls, count);
+  }
+  const offline = () => { throw new TypeError('offline'); };
+  await check(offline, () => true, account, 2);
+  await check(offline, () => false, null, 1);
+  await check(offline, undefined, null, 1);
+  await check(offline, () => true, null, 2, true);
+  await check(() => new Response('', { status: 503 }), () => true, account, 2);
+  await check(() => new Response('', { status: 401 }), () => true, { authenticated: false }, 1);
+  for (const status of [403, 429, 503, 200]) {
+    await check(() => new Response('{}', { status, headers: status === 503 ? { 'Retry-After': '5' } : {} }),
+      () => true, null, 1);
+  }
+});
