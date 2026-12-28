@@ -505,9 +505,9 @@ async function renderAi(root) {
     root.innerHTML = '<p>登录状态已变化，已隐藏本页对话。<a href="">重新载入</a></p>';
     root.hidden = false;
   }
-  function cover(message = '正在核实账号…', canRetry = false) {
+  function cover(message = '', canRetry = false) {
     panel.hidden = true;
-    notice.hidden = false;
+    notice.hidden = !message;
     $('p', notice).textContent = message;
     retry.disabled = !canRetry;
   }
@@ -534,7 +534,21 @@ async function renderAi(root) {
     return check;
   }
   window.addEventListener('bdfz:session-invalidated', () => invalidate());
+  // Visibility, pageshow and focus can describe one return, even after a fast response.
+  let returnCheck;
+  function leaveWindow() { returnCheck = null; }
+  async function foreground() {
+    if (document.hidden || returnCheck) return returnCheck;
+    const read = resume();
+    returnCheck = read;
+    try { await read; }
+    finally {
+      if (returnCheck === read && (!document.hasFocus?.() || !(!closed && !panel.hidden))) leaveWindow();
+    }
+  }
+  window.addEventListener('blur', leaveWindow);
   function suspend() {
+    leaveWindow();
     checking = null;
     if (!closed) cover();
   }
@@ -545,9 +559,9 @@ async function renderAi(root) {
     if (await sameAccount() && refreshDialog && !busy) await restore();
   };
   retry.addEventListener('click', resume);
-  window.addEventListener('pageshow', event => { if (event.persisted) return resume(); });
-  document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
-  window.addEventListener('focus', resume);
+  window.addEventListener('pageshow', event => { if (event.persisted) return foreground(); });
+  document.addEventListener('visibilitychange', () => document.hidden ? suspend() : foreground());
+  window.addEventListener('focus', foreground);
 
   function show(state) {
     if (closed) return;
