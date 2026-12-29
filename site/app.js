@@ -55,13 +55,28 @@ function setupTheme() {
 function setupMenu() {
   const menu = $('.menu details');
   if (!menu) return;
+  const mobile = $('.mobnav a[href="/#subjects"]');
+  const summary = $('summary', menu);
+  const narrow = matchMedia('(max-width: 820px)');
+  // A hidden disclosure stays open across layout changes unless closed explicitly.
+  narrow.addEventListener('change', () => {
+    if (narrow.matches) menu.open = false;
+  });
+  if (mobile) {
+    menu.addEventListener('focusout', (event) => {
+      if (!event.relatedTarget && narrow.matches) mobile.focus({ preventScroll: true });
+    });
+    mobile.addEventListener('focusout', (event) => {
+      if (!event.relatedTarget && !narrow.matches) summary.focus({ preventScroll: true });
+    });
+  }
   document.addEventListener('click', (event) => {
     if (menu.open && !menu.contains(event.target)) menu.open = false;
   });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && menu.open) {
       menu.open = false;
-      $('summary', menu).focus();
+      summary.focus();
     }
   });
 }
@@ -234,7 +249,15 @@ async function renderDocument(root, id) {
     <p><a href="/discussions?documentId=${encodeURIComponent(doc.id)}">围绕这份文件讨论</a></p>
   </aside>
 </div>`;
-  if (location.hash) requestAnimationFrame(() => document.querySelector(location.hash)?.scrollIntoView({ block: 'center' }));
+  if (location.hash) requestAnimationFrame(() => {
+    const paragraph = document.getElementById(location.hash.slice(1));
+    if (!paragraph || !root.contains(paragraph)) return;
+    if (paragraph.matches('.para') && document.activeElement === document.body) {
+      paragraph.tabIndex = -1;
+      paragraph.focus({ preventScroll: true });
+    }
+    paragraph.scrollIntoView({ block: 'center', behavior: 'instant' });
+  });
 }
 
 // ---------- historical item ----------
@@ -320,6 +343,7 @@ async function renderSearch(root) {
   const url = new URL(location.href);
   const query = (url.searchParams.get('q') || '').trim();
   const catalog = await loadCatalog();
+  if (url.href !== location.href) return;
   const subject = subjectBySlugOrName(catalog, url.searchParams.get('subject') || '');
   const options = catalog.subjects.filter((item) => item.api.length)
     .map((item) => `<option value="${h(item.slug)}"${subject?.slug === item.slug ? ' selected' : ''}>${h(item.name)}</option>`).join('');
@@ -340,10 +364,19 @@ async function renderSearch(root) {
     event.preventDefault();
     const values = new URLSearchParams(new FormData(event.currentTarget));
     if (!values.get('subject')) values.delete('subject');
-    history.pushState(null, '', `/search?${values}`);
+    history.pushState({ searchInput: true }, '', `/search?${values}`);
     renderSearch(root).catch(showError(root));
   });
   const results = $('#search-results', root);
+  const returning = history.state?.searchHit;
+  if (history.state?.searchInput && document.activeElement === document.body) {
+    $('#search-q', root).focus({ preventScroll: true });
+  }
+  results.addEventListener('click', (event) => {
+    const link = event.target.closest('.hits a');
+    if (!link || event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    history.replaceState({ ...history.state, searchHit: link.getAttribute('href'), searchInput: false }, '');
+  });
   if (query.length < 2) {
     results.innerHTML = '<p class="panel-note">输入至少两个字开始检索。</p>';
     return;
@@ -366,6 +399,13 @@ async function renderSearch(root) {
 <section class="panel"><h2>篇名命中 <small>${titleHits.length}</small></h2>
   ${titleHits.length ? `<ol class="hits">${titleHits.map((document) => `<li><a href="/document/${h(document.id)}">${h(document.t)}</a><small>${h(document.y ?? '')} · ${h(document.st)} · ${subjectLinks(document.s)}</small></li>`).join('')}</ol>` : '<p>没有篇名命中。</p>'}
 </section>`;
+  if (returning && results.isConnected && document.activeElement === document.body) {
+    const link = $$('.hits a', results).find((item) => item.getAttribute('href') === returning);
+    if (link) {
+      link.focus({ preventScroll: true });
+      link.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }
 }
 
 // ---------- AI research ----------

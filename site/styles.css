@@ -107,10 +107,10 @@ code { font-size: .85rem; }
 .mainnav summary::-webkit-details-marker { display: none; }
 .mainnav summary::after { content: " ▾"; font-size: .8em; }
 .menu { position: relative; }
-.menu-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 14px 16px; display: grid; grid-template-columns: repeat(5, minmax(108px, auto)); gap: 4px 18px; }
+.menu-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 60; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 14px 16px; display: grid; grid-template-columns: repeat(5, minmax(108px, auto)); gap: 4px 18px; max-height: calc(100vh - 80px); max-height: calc(100dvh - 80px); overflow: auto; }
 .menu-group p { margin: 0 0 4px; color: var(--ink-faint); font-size: 12px; letter-spacing: 1px; }
 .menu-group ul { list-style: none; margin: 0; padding: 0; }
-.menu-group a { padding: 4px 8px; font-size: 14px; }
+.menu-group a { padding: 4px 8px; font-size: 14px; white-space: normal; }
 .theme-toggle { flex: none; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card); color: var(--ink-soft); font-size: 16px; cursor: pointer; }
 .theme-toggle:hover { color: var(--seal); border-color: var(--seal); }
 
