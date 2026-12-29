@@ -236,6 +236,11 @@ async function currentCorpusRelease(env: Env): Promise<CorpusReleaseStatus | nul
         SELECT COUNT(*) AS total,
           COUNT(DISTINCT CASE WHEN publication_basis='accepted_ocr_page_manifest' THEN document_id END) AS accepted
         FROM page_publication_gates WHERE corpus_release_id=(SELECT release_id FROM current)
+      ),
+      source_counts AS MATERIALIZED (
+        SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE ds.is_primary=1) AS primary_count
+        FROM documents d JOIN document_sources ds ON ds.document_id=d.id
+        WHERE d.corpus_release_id=(SELECT release_id FROM current)
       )
       SELECT r.*,
       (SELECT COUNT(*) FROM documents d WHERE d.corpus_release_id=r.release_id) AS live_documents,
@@ -251,8 +256,8 @@ async function currentCorpusRelease(env: Env): Promise<CorpusReleaseStatus | nul
         'document_relations',(SELECT COUNT(*) FROM document_relations),
         'chapters',(SELECT COUNT(*) FROM chapters),
         'document_classifications',(SELECT COUNT(*) FROM document_classifications dc JOIN documents d ON d.id=dc.document_id WHERE d.corpus_release_id=r.release_id),
-        'document_sources',(SELECT COUNT(*) FROM document_sources ds JOIN documents d ON d.id=ds.document_id WHERE d.corpus_release_id=r.release_id),
-        'primary_document_sources',(SELECT COUNT(*) FROM document_sources ds JOIN documents d ON d.id=ds.document_id WHERE d.corpus_release_id=r.release_id AND ds.is_primary=1),
+        'document_sources',sc.total,
+        'primary_document_sources',sc.primary_count,
         'subject_insights',(SELECT COUNT(*) FROM subject_insights),
         'terms',(SELECT COUNT(*) FROM terms),
         'term_relations',(SELECT COUNT(*) FROM term_relations),
@@ -260,7 +265,7 @@ async function currentCorpusRelease(env: Env): Promise<CorpusReleaseStatus | nul
         'online_verifications',(SELECT COUNT(*) FROM online_verifications ov WHERE ov.corpus_release_id=r.release_id),
         'online_evidence',(SELECT COUNT(*) FROM online_evidence oe JOIN online_verifications ov ON ov.id=oe.verification_id WHERE ov.corpus_release_id=r.release_id)
       ) AS live_core_counts_json
-      FROM current r CROSS JOIN paragraph_counts pc CROSS JOIN gate_counts gc`).first<CorpusReleaseStatus>();
+      FROM current r CROSS JOIN paragraph_counts pc CROSS JOIN gate_counts gc CROSS JOIN source_counts sc`).first<CorpusReleaseStatus>();
   } catch {
     return null;
   }

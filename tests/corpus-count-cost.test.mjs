@@ -33,3 +33,31 @@ for(const [name,change] of [
  ['FTS-only drift',"INSERT INTO paragraph_fts(body,heading,document_id,paragraph_id) VALUES('drift','','other',999)"],
 ])test(`${name} remains immediately observable by the full integrity count`,t=>{const f=fixture(t);f.check();f.db.exec(change);f.check()});
 test('missing required table remains an error, caught by the existing fail-closed runtime',t=>{const f=fixture(t);f.db.exec('DROP TABLE term_relations');assert.throws(()=>f.db.prepare(before).all());assert.throws(()=>f.db.prepare(candidate).all());assert.match(source,/catch \{\s+return null;\s+\}\s+\}\s+\nasync function requireCorpusReady/)});
+
+test('all and primary source counts track the current release and use one source join', t => {
+ const f=fixture(t);
+ const counts=()=>JSON.parse(f.check().live_core_counts_json);
+ const check=(all,primary)=>{
+  const r=counts();
+  assert.deepEqual([r.document_sources,r.primary_document_sources],[all,primary]);
+ };
+ assert.equal((candidate.match(/(?:JOIN|FROM) document_sources ds/g)||[]).length,1);
+ check(0,0);
+ const add=f.db.prepare("INSERT INTO document_sources(document_id,provider,source_page_url,source_url,access_status,is_primary) VALUES(?,'fixture','site',?,'synthetic',?)");
+ add.run('other','other',1);
+ add.run('unscoped','u',1);
+ check(0,0);
+ add.run('a','one',0);
+ check(1,0);
+ add.run('a','two',1);
+ add.run('a','three',1);
+ add.run('b','one',0);
+ check(4,2);
+ f.db.exec("UPDATE document_sources SET is_primary=1 WHERE document_id='b'");
+ check(4,3);
+ f.db.exec("DELETE FROM document_sources WHERE document_id='a'");
+ check(1,1);
+ f.db.exec('DROP TABLE document_sources');
+ assert.throws(()=>f.check());
+ assert.throws(()=>f.db.prepare(candidate).all());
+});
